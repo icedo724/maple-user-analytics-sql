@@ -1,0 +1,9 @@
+# 접속 정보 (로컬 전용)
+db_config.ini
+
+# Python
+__pycache__/
+*.pyc
+
+# 임시
+*.tsv
