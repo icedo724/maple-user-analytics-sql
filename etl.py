@@ -3,13 +3,17 @@
 
 적재 전략:
   1) users: pymysql 배치 INSERT
-  2) daily_activity: secure_file_priv 폴더에 TSV 생성 후 LOAD DATA INFILE
-     (FILE 권한이 없으면 pymysql 배치 INSERT로 폴백)
+  2) daily_activity: 임시 TSV 생성 후 LOAD DATA INFILE 시도
+     (FILE 권한 / secure_file_priv 제약으로 실패하면 pymysql 배치 INSERT로 폴백)
   3) events / sunday_events: 메타 로그 파싱 후 INSERT
+
+원본 데이터 경로와 DB 접속 정보는 모두 db_config.ini에서 읽는다
+(db_config.example.ini 참고). db_config.ini는 .gitignore 처리되어 저장소에 올라가지 않는다.
 """
 import configparser
 import os
 import sys
+import tempfile
 import time
 
 import pandas as pd
@@ -18,17 +22,33 @@ import pymysql
 sys.stdout.reconfigure(encoding="utf-8")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-SRC_CSV = r"C:\Users\icedo\Desktop\1\포폴용\maple\data\processed\showcase\daily_segment_processed.csv"
-EVENT_LOG = r"C:\Users\icedo\Desktop\1\포폴용\maple\data\meta\eventlog.txt"
-SUNDAY_LOG = r"C:\Users\icedo\Desktop\1\포폴용\maple\data\meta\sundaylog.txt"
-UPLOAD_DIR = r"C:\ProgramData\MySQL\MySQL Server 8.0\Uploads"
 SHOWCASE_DATE = "2025-12-13"
 
 
-def get_conn():
+def _config():
     cfg = configparser.ConfigParser()
-    cfg.read(os.path.join(HERE, "db_config.ini"))
-    c = cfg["mysql"]
+    cfg.read(os.path.join(HERE, "db_config.ini"), encoding="utf-8")
+    return cfg
+
+
+def get_paths() -> dict:
+    """원본 데이터 경로는 db_config.ini의 [paths] data_dir에서 읽는다.
+    (개인 디렉토리 구조를 코드에 하드코딩하지 않기 위함 — db_config.ini는 .gitignore 처리)
+    data_dir 예: .../maple/data  (하위에 processed/, meta/ 가 있는 디렉토리)
+    """
+    cfg = _config()
+    if not cfg.has_option("paths", "data_dir"):
+        sys.exit("db_config.ini에 [paths] data_dir 를 설정하세요 (db_config.example.ini 참고)")
+    d = cfg["paths"]["data_dir"]
+    return {
+        "src_csv":    os.path.join(d, "processed", "showcase", "daily_segment_processed.csv"),
+        "event_log":  os.path.join(d, "meta", "eventlog.txt"),
+        "sunday_log": os.path.join(d, "meta", "sundaylog.txt"),
+    }
+
+
+def get_conn():
+    c = _config()["mysql"]
     return pymysql.connect(
         host=c.get("host", "127.0.0.1"), user=c["user"], password=c["password"],
         database=c["database"], charset="utf8mb4", autocommit=False,
@@ -45,8 +65,9 @@ def classify_sunday(event: str) -> str:
 
 def main():
     t0 = time.time()
+    paths = get_paths()
     print("[1/4] CSV 로드 중...")
-    df = pd.read_csv(SRC_CSV)
+    df = pd.read_csv(paths["src_csv"])
     daily_cols = sorted([c for c in df.columns if c.startswith("Daily_")])
     print(f"  유저 {len(df):,}명 × 일자 컬럼 {len(daily_cols)}개")
 
@@ -72,7 +93,9 @@ def main():
     # ── daily_activity ───────────────────────────────────────
     print("[3/4] daily_activity 적재...")
     uid = users.set_index("name")["seq"]
-    tsv_path = os.path.join(UPLOAD_DIR, "daily_activity.tsv")
+    # 임시 TSV는 시스템 temp에 생성한다. LOAD DATA INFILE은 secure_file_priv 디렉토리
+    # 안의 파일만 허용하므로 권한이 있는 환경에서는 실패하고 아래 배치 INSERT로 폴백된다.
+    tsv_path = os.path.join(tempfile.gettempdir(), "maple_daily_activity.tsv")
     n_rows = 0
     with open(tsv_path, "w", encoding="utf-8", newline="\n") as f:
         for col in daily_cols:
@@ -129,7 +152,7 @@ def main():
     cur.execute("TRUNCATE TABLE events")
     cur.execute("TRUNCATE TABLE sunday_events")
     ev_rows = [("겨울 쇼케이스 (기어드락 공개)", "공지", SHOWCASE_DATE, SHOWCASE_DATE)]
-    with open(EVENT_LOG, encoding="utf-8") as f:
+    with open(paths["event_log"], encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if "~" in line and ":" in line:
@@ -141,7 +164,7 @@ def main():
         "INSERT INTO events (event_name, event_type, start_date, end_date) VALUES (%s,%s,%s,%s)", ev_rows)
 
     su_rows = []
-    with open(SUNDAY_LOG, encoding="utf-8") as f:
+    with open(paths["sunday_log"], encoding="utf-8") as f:
         for line in f:
             if ":" in line:
                 d, e = line.strip().split(":", 1)

@@ -10,7 +10,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 cfg = configparser.ConfigParser()
-cfg.read(os.path.join(HERE, "db_config.ini"))
+cfg.read(os.path.join(HERE, "db_config.ini"), encoding="utf-8")
 c = cfg["mysql"]
 conn = pymysql.connect(host=c.get("host"), user=c["user"], password=c["password"],
                        database=c["database"], charset="utf8mb4", autocommit=True)

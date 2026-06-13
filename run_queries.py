@@ -17,7 +17,7 @@ os.makedirs(OUT, exist_ok=True)
 
 def get_conn():
     cfg = configparser.ConfigParser()
-    cfg.read(os.path.join(HERE, "db_config.ini"))
+    cfg.read(os.path.join(HERE, "db_config.ini"), encoding="utf-8")
     c = cfg["mysql"]
     return pymysql.connect(host=c.get("host", "127.0.0.1"), user=c["user"],
                            password=c["password"], database=c["database"],
